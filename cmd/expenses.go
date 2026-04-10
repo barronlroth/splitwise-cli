@@ -139,31 +139,63 @@ var expensesCreateCmd = &cobra.Command{
 			GroupID:      group.ID,
 		}
 
-		if split == "" || split == "even" {
+		// Resolve who paid.
+		var payerID int64
+		if paidBy != "" {
+			found := false
+			lower := strings.ToLower(paidBy)
+			for _, m := range group.Members {
+				name := strings.ToLower(m.FirstName + " " + m.LastName)
+				if name == lower || strings.ToLower(m.FirstName) == lower {
+					payerID = m.ID
+					found = true
+					break
+				}
+			}
+			if !found {
+				output.Die("user not found in group: %s", paidBy)
+			}
+		}
+
+		if (split == "" || split == "even") && paidBy == "" {
 			p.SplitEqually = true
+		} else if split == "" || split == "even" {
+			// Even split with a custom payer — must build shares manually.
+			costFloat, err := strconv.ParseFloat(cost, 64)
+			if err != nil {
+				output.Die("invalid cost: %s", cost)
+			}
+			n := len(group.Members)
+			if n == 0 {
+				output.Die("group has no members")
+			}
+			perPerson := costFloat / float64(n)
+			var remainder float64
+			for i, m := range group.Members {
+				paid := "0.00"
+				if m.ID == payerID {
+					paid = cost
+				}
+				owed := fmt.Sprintf("%.2f", perPerson)
+				// Assign rounding remainder to last member.
+				if i == n-1 {
+					remainder = costFloat - perPerson*float64(n-1)
+					owed = fmt.Sprintf("%.2f", remainder)
+				}
+				p.Shares = append(p.Shares, api.ShareParam{
+					UserID:    m.ID,
+					PaidShare: paid,
+					OwedShare: owed,
+				})
+			}
+			p.SplitEqually = false
 		} else if strings.HasPrefix(split, "exact:") {
 			// Custom exact split: "exact:Name:Amount,Name:Amount"
-			me, err := client.GetCurrentUser()
-			if err != nil {
-				output.Die("failed to get current user: %v", err)
-			}
-
-			var payerID int64
-			if paidBy != "" {
-				found := false
-				lower := strings.ToLower(paidBy)
-				for _, m := range group.Members {
-					name := strings.ToLower(m.FirstName + " " + m.LastName)
-					if name == lower || strings.ToLower(m.FirstName) == lower {
-						payerID = m.ID
-						found = true
-						break
-					}
+			if payerID == 0 {
+				me, err := client.GetCurrentUser()
+				if err != nil {
+					output.Die("failed to get current user: %v", err)
 				}
-				if !found {
-					output.Die("user not found in group: %s", paidBy)
-				}
-			} else {
 				payerID = me.ID
 			}
 
